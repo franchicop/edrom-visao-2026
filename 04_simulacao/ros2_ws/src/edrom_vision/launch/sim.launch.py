@@ -4,6 +4,7 @@ ros2 launch edrom_vision sim.launch.py
 Em outro terminal, para dirigir a camera:  ros2 run teleop_twist_keyboard teleop_twist_keyboard
 """
 import os
+from launch.actions import ExecuteProcess
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, EmitEvent, RegisterEventHandler
@@ -21,7 +22,14 @@ def generate_launch_description():
         "world", default_value=HOME + "/04_simulacao/webots/worlds/futebol_interativo.wbt")
     weights = DeclareLaunchArgument("weights", default_value=HOME + "/02_treino/best.pt")
 
-    webots = WebotsLauncher(world=LaunchConfiguration("world"))
+    webots_bin = os.path.join(
+        os.environ.get("WEBOTS_HOME", "/home/francisco/.ros/webotsR2025a/webots"),
+        "webots",
+    )
+    webots = ExecuteProcess(
+        cmd=[webots_bin, LaunchConfiguration("world")],
+        output="screen",
+    )
     vision = Node(package="edrom_vision", executable="vision_node", output="screen",
                   parameters=[{"weights": LaunchConfiguration("weights")}])
 
