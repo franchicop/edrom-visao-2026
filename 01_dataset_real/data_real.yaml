@@ -1,0 +1,9 @@
+# So as fotos reais (para medir o modelo v1 "sem ver nada real" e o v2 treinado com reais).
+path: /content/edrom-visao-2026
+train: 01_dataset_real/images/train
+val: 01_dataset_real/images/val
+test: 01_dataset_real/images/test
+names:
+  0: ball
+  1: goalpost
+  2: robot

@@ -1,0 +1,9 @@
+# Simulado + real juntos para o treino v2; o teste e SO real (mede o que importa).
+path: /content/edrom-visao-2026
+train: [01_dataset/images/train, 01_dataset_real/images/train]
+val: [01_dataset/images/val, 01_dataset_real/images/val]
+test: 01_dataset_real/images/test
+names:
+  0: ball
+  1: goalpost
+  2: robot

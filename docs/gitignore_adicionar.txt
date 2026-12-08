@@ -1,0 +1,9 @@
+
+# --- adicionado para o desafio EDROM ---
+01_dataset/_teste/
+01_dataset/vis/
+dataset.zip
+runs/
+04_simulacao/ros2_ws/build/
+04_simulacao/ros2_ws/install/
+04_simulacao/ros2_ws/log/
