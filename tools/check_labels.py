@@ -13,7 +13,7 @@ import cv2
 NAMES = ["ball", "goalpost", "robot"]
 COLORS = {0: (0, 140, 255), 1: (255, 200, 0), 2: (0, 0, 255)}   # BGR
 
-root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("01_dataset/_teste")
+root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("01_dataset")
 out = root / "vis"
 out.mkdir(exist_ok=True)
 

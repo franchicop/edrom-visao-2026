@@ -1,13 +1,14 @@
-"""No ROS 2 de visao: imagem -> YOLO + segmentacao + distancia.
+"""No ROS 2 de visao: imagem -> YOLO + segmentacao + distancia (com filtro de Kalman 1D).
 
 Assina   /camera/image_raw              (sensor_msgs/Image)
          /ground_truth/ball_distance    (std_msgs/Float32, so na simulacao: distancia real da bola)
 Publica  /vision/annotated              (Image com caixas, segmentacao e distancias)
          /vision/detections             (vision_msgs/Detection2DArray)
          /vision/detections_json        (std_msgs/String, tudo em JSON, com distancias)
-         /vision/ball_distance          (std_msgs/Float32, distancia estimada da bola, em m)
+         /vision/ball_distance          (std_msgs/Float32, distancia filtrada da bola, em m)
+         /vision/ball_distance_raw      (std_msgs/Float32, distancia bruta da bola, em m)
          /vision/mask_field, /vision/mask_lines   (mascaras mono8)
-Grava    docs/distancia_sim.csv         (estimada x real, para o relatorio)
+Grava    docs/distancia_sim.csv         (filtrada x bruta x real, para o relatorio)
 """
 import csv
 import json
@@ -31,6 +32,55 @@ except ImportError:
 HOME = os.path.expanduser("~/edrom-visao-2026")
 
 
+class BallDistanceKalman:
+    """Filtro de Kalman 1D com rejeicao de outliers para distancia da bola."""
+
+    def __init__(self, q=0.20, r=0.10, min_dist=0.2, max_dist=12.0,
+                 max_jump=2.0, reset_timeout=2.0, max_rejects=3):
+        self.q = q
+        self.r = r
+        self.min_dist = min_dist
+        self.max_dist = max_dist
+        self.max_jump = max_jump
+        self.reset_timeout = reset_timeout
+        self.max_rejects = max_rejects
+        self.x = None
+        self.p = 1.0
+        self.last_t = None
+        self.rejects = 0
+
+    def update(self, z, now):
+        if not (self.min_dist <= z <= self.max_dist):
+            return self.x, True
+
+        if self.x is None or self.last_t is None or (now - self.last_t) > self.reset_timeout:
+            self.x = z
+            self.p = self.r
+            self.last_t = now
+            self.rejects = 0
+            return self.x, False
+
+        dt = max(now - self.last_t, 1e-3)
+        if abs(z - self.x) > self.max_jump:
+            self.rejects += 1
+            if self.rejects < self.max_rejects:
+                return self.x, True
+            # Apos N medicoes consecutivas fora da janela (ex.: teleporte da bola), reinicializa
+            self.x = z
+            self.p = self.r
+            self.last_t = now
+            self.rejects = 0
+            return self.x, False
+
+        p_pred = self.p + self.q * dt
+        k = p_pred / (p_pred + self.r)
+        self.x = self.x + k * (z - self.x)
+        self.p = (1.0 - k) * p_pred
+        self.last_t = now
+        self.rejects = 0
+        return self.x, False
+
+
 class VisionNode(Node):
     def __init__(self):
         super().__init__("vision_node")
@@ -43,6 +93,10 @@ class VisionNode(Node):
         self.declare_parameter("ball_diameter", 0.15)
         self.declare_parameter("conf", 0.25)
         self.declare_parameter("max_rate", 4.0)          # processa no maximo N imagens por segundo
+        self.declare_parameter("kf_q", 0.20)             # ruido de processo do Kalman 1D (m^2/s)
+        self.declare_parameter("kf_r", 0.10)             # ruido de medicao do Kalman 1D (m^2)
+        self.declare_parameter("max_ball_dist", 12.0)    # limite fisico do campo (m)
+        self.declare_parameter("max_jump_m", 2.0)        # salto maximo aceito entre quadros (m)
         self.declare_parameter("log_csv", HOME + "/docs/distancia_sim.csv")
 
         sys.path.insert(0, self.get_parameter("core_path").value)
@@ -51,6 +105,9 @@ class VisionNode(Node):
         self.pipe = VisionPipeline(p("weights"), hfov=p("hfov"), cam_height=p("cam_height"),
                                    cam_pitch=p("cam_pitch"), ball_diameter=p("ball_diameter"),
                                    conf=p("conf"))
+        self.ball_kf = BallDistanceKalman(
+            q=p("kf_q"), r=p("kf_r"), max_dist=p("max_ball_dist"), max_jump=p("max_jump_m")
+        )
         self.min_dt = 1.0 / max(p("max_rate"), 0.1)
         self.bridge = CvBridge()
         self.last = 0.0
@@ -61,6 +118,7 @@ class VisionNode(Node):
         self.pub_img = self.create_publisher(Image, "/vision/annotated", 1)
         self.pub_json = self.create_publisher(String, "/vision/detections_json", 10)
         self.pub_ball = self.create_publisher(Float32, "/vision/ball_distance", 10)
+        self.pub_ball_raw = self.create_publisher(Float32, "/vision/ball_distance_raw", 10)
         self.pub_field = self.create_publisher(Image, "/vision/mask_field", 1)
         self.pub_lines = self.create_publisher(Image, "/vision/mask_lines", 1)
         self.pub_det = self.create_publisher(Detection2DArray, "/vision/detections", 10) if HAVE_VISION_MSGS else None
@@ -74,8 +132,8 @@ class VisionNode(Node):
         self.csv_file = open(path, "a", newline="", encoding="utf-8")
         self.csv = csv.writer(self.csv_file)
         if new:
-            self.csv.writerow(["t_s", "estimada_m", "real_m", "erro_m", "score"])
-        self.get_logger().info("vision_node pronto; imagem em %s" % p("image_topic"))
+            self.csv.writerow(["t_s", "estimada_m", "bruta_m", "real_m", "erro_m", "erro_bruto_m", "score"])
+        self.get_logger().info("vision_node pronto (Kalman 1D ativo); imagem em %s" % p("image_topic"))
 
     def on_gt(self, msg):
         self.gt = float(msg.data)
@@ -112,6 +170,19 @@ class VisionNode(Node):
         res = self.pipe.process(frame)
         dets = res["detections"]
 
+        balls = [d for d in dets if d["cls"] == "ball" and "distance" in d]
+        best_ball = None
+        raw_dist = None
+        filt_dist = None
+        if balls:
+            best_ball = max(balls, key=lambda d: d["score"])
+            raw_dist = float(best_ball["distance"])
+            filt_dist, rejected = self.ball_kf.update(raw_dist, now)
+            best_ball["distance_raw"] = raw_dist
+            best_ball["outlier_rejected"] = rejected
+            if filt_dist is not None:
+                best_ball["distance"] = filt_dist
+
         out = self.bridge.cv2_to_imgmsg(self.pipe.draw(frame, res), "bgr8")
         out.header = msg.header
         self.pub_img.publish(out)
@@ -125,14 +196,21 @@ class VisionNode(Node):
             [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in d.items() if k != "bbox"}
              | {"bbox": [round(c, 1) for c in d["bbox"]]} for d in dets])))
 
-        balls = [d for d in dets if d["cls"] == "ball" and "distance" in d]
-        if balls:
-            b = max(balls, key=lambda d: d["score"])
-            self.pub_ball.publish(Float32(data=float(b["distance"])))
-            if self.gt is not None:
-                self.csv.writerow(["%.2f" % (now - self.t0), "%.4f" % b["distance"], "%.4f" % self.gt,
-                                   "%.4f" % (b["distance"] - self.gt), "%.3f" % b["score"]])
-                self.csv_file.flush()
+        if best_ball is not None and raw_dist is not None:
+            self.pub_ball_raw.publish(Float32(data=raw_dist))
+            if filt_dist is not None:
+                self.pub_ball.publish(Float32(data=float(filt_dist)))
+                if self.gt is not None:
+                    self.csv.writerow([
+                        "%.2f" % (now - self.t0),
+                        "%.4f" % filt_dist,
+                        "%.4f" % raw_dist,
+                        "%.4f" % self.gt,
+                        "%.4f" % (filt_dist - self.gt),
+                        "%.4f" % (raw_dist - self.gt),
+                        "%.3f" % best_ball["score"],
+                    ])
+                    self.csv_file.flush()
         self.n += 1
         if self.n % 20 == 0:
             self.get_logger().info("%.1f img/s | deteccoes: %s" % (
