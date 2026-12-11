@@ -1,6 +1,6 @@
 # Relatório — Desafio Técnico EDROM (Visão)
 **Autor:** Francisco Ferreira Pereira  
-**Data:** 10 de dezembro de 2026
+**Data:** 11 de dezembro de 2026
 
 ---
 
@@ -15,7 +15,7 @@ O trabalho foi estruturado em quatro etapas sequenciais:
 
 Fluxo principal de processamento:
 
-`Imagem (Webots / arquivo) -> Detecção YOLO (bola, trave, robô) -> Segmentação HSV + Morfologia (campo e linhas) -> Estimativa de distância (Pinhole) -> Publicação em tópicos ROS 2`
+`Imagem (Webots / arquivo) -> Detecção YOLO (bola, trave, robô) -> Segmentação HSV + Morfologia (campo e linhas) -> Estimativa de distância (Pinhole + Kalman 1D na simulação) -> Publicação em tópicos ROS 2`
 
 ---
 
@@ -80,7 +80,7 @@ O pipeline (`03_pipeline/`) foi desenhado de forma modular em `vision_core` para
 ### Arquitetura Webots + ROS 2 Jazzy
 A simulação roda no Webots R2025a (`futebol_interativo.wbt`) integrada ao ROS 2 Jazzy pelo pacote `edrom_vision`:
 - O controlador `ros_bridge` captura os quadros da câmera virtual e publica `/camera/image_raw` e `/ground_truth/ball_distance`, além de receber comandos de velocidade em `/cmd_vel` (via `teleop_twist_keyboard`) para movimentar a câmera pelo campo.
-- O nó `vision_node` consome a imagem, executa o pipeline de detecção, segmentação e distância, publica `/vision/annotated`, `/vision/detections`, `/vision/detections_json`, `/vision/ball_distance`, `/vision/mask_field` e `/vision/mask_lines`, e registra continuamente as medições em `docs/distancia_sim.csv`.
+ - O nó `vision_node` consome a imagem, executa o pipeline de detecção, segmentação e distância, aplica um filtro de Kalman 1D para suavizar a distância da bola em tempo real, publica `/vision/annotated`, `/vision/detections`, `/vision/detections_json`, `/vision/ball_distance`, `/vision/mask_field` e `/vision/mask_lines`, e registra continuamente as medições em `docs/distancia_sim.csv`.
 
 ### Formulação geométrica (modelo pinhole)
 A distância focal em pixels é obtida a partir da largura da imagem `W` e do campo de visão horizontal `FOV`:
@@ -116,11 +116,21 @@ Para validar o estimador em tempo real no Webots, a câmera (`DEF CAM_ROBOT`) fo
 | 4 m (`x = 1,5`) | 4,028 m | 4,009 m | 0,019 m | 0,48% |
 | 5 m (`x = 2,5`) | 5,023 m | 4,942 m | 0,080 m | 1,60% |
 
-**Resumo da validação na simulação:**
+**Resumo da validação na simulação (5 pontos de 1 m a 5 m, estimativa filtrada — Kalman 1D):**
 - **Erro médio absoluto (MAE):** 0,043 m (4,3 cm)
 - **Erro quadrático médio (RMSE):** 0,049 m (4,9 cm)
 - **Erro relativo médio:** 1,89%
 - **Erro máximo observado:** 0,080 m (aos 5 m) em valor absoluto e 5,11% (a 1 m) em valor relativo.
+
+### Filtragem temporal na simulação (Kalman 1D em 5.100 amostras)
+Para reduzir picos de erro gerados por variações pontuais na *bounding box* durante a execução contínua (`docs/distancia_sim.csv`), foi adicionado um filtro de Kalman 1D à estimativa de distância da bola no `vision_node.py`:
+
+| Estimativa (5.100 amostras) | MAE | RMSE | Pior erro |
+| :--- | :---: | :---: | :---: |
+| Sem filtro (bruta) | 0,024 m | 0,073 m | 3,52 m |
+| Com filtro de Kalman 1D | **0,022 m** | **0,026 m** | **0,70 m** |
+
+O filtro reduziu expressivamente os picos isolados (pior erro de 3,52 m para 0,70 m e RMSE de 0,073 m para 0,026 m), ao custo de introduzir um leve atraso em movimentos rápidos da bola e sem corrigir detecções erradas persistentes.
 
 ### Principais fontes de erro
 - **Quantização e erro de caixa em pixels:** como a distância varia inversamente com a largura aparente em pixels, desvios de apenas 1 ou 2 pixels na *bounding box* do YOLO amplificam o erro absoluto em distâncias maiores.
@@ -133,13 +143,13 @@ Para validar o estimador em tempo real no Webots, a câmera (`DEF CAM_ROBOT`) fo
 ## 6. Conclusões e trabalhos futuros
 O sistema cumpriu integralmente as quatro etapas propostas, entregando um fluxo funcional de ponta a ponta capaz de detectar bola, traves e robôs, segmentar campo e linhas e estimar a distância da bola com erro médio inferior a 2% na faixa de 1 m a 5 m dentro da simulação ROS 2 + Webots.
 
-Como principais limitações atuais, destacam-se a dependência de dados exclusivamente sintéticos no treinamento, a sensibilidade da segmentação HSV a mudanças de iluminação e a ausência de filtragem temporal entre quadros consecutivos.
+Como principais limitações atuais, destacam-se a dependência de dados exclusivamente sintéticos no treinamento, a sensibilidade da segmentação HSV a mudanças de iluminação, o desempenho medido apenas em CPU de notebook (cerca de 6,4 img/s; 156,8 ms/img) e as limitações do filtro de Kalman 1D frente a movimentos muito rápidos ou falsos positivos persistentes.
 
 Para evoluir o sistema rumo ao robô real da equipe, os próximos passos prioritários são:
 1. **Calibração de câmera real:** estimar matriz intrínseca e coeficientes de distorção radial/tangencial da câmera física.
 2. **Coleta e *fine-tuning* com dados reais (v2):** incorporar imagens reais anotadas em diferentes condições de iluminação para reduzir o *domain gap*.
-3. **Segmentação aprendida (YOLO-seg):** substituir ou complementar a segmentação HSV por modelos neurais de segmentação para maior robustez a sombras e reflexos.
-4. **Rastreamento temporal:** adicionar filtro de Kalman ou associação multi-objeto para suavizar estimativas de distância e manter o rastreio em oclusões breves.
+3. **Segmentação aprendida (YOLO-seg):** substituir ou complementar a segmentação HSV por modelos neurais de segmentação para maior robustez a sombras e reflexos. 
+4. **Rastreamento multi-objeto:** evoluir o filtro de Kalman 1D atual (aplicado apenas à distância da bola) para rastreamento 2D/3D com associação de dados (ex.: SORT/ByteTrack) para todos os robôs e manutenção de trajetória em oclusões breves.
 5. **Otimização de inferência:** exportar o modelo para ONNX Runtime ou TensorRT para maximizar a taxa de quadros (FPS) em hardware embarcado.
 
 ---
