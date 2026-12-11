@@ -32,7 +32,7 @@ model.train(data="/content/data.yaml", epochs=100, imgsz=640, batch=16,
 YOLO("/content/drive/MyDrive/edrom/runs/v1/weights/best.pt").val(data="/content/data.yaml", split="test")
 ```
 
-## Resultados v1 (simulado)  [CONFIRMAR qual saida e val e qual e test]
+## Resultados v1 (simulado)
 | conjunto | precisao | recall | mAP50 | mAP50-95 | mAP50-95 bola / trave / robo |
 |---|---|---|---|---|---|
 | val (fim do treino, salvo em runs/v1) | 0.963 | 0.955 | 0.980 | 0.837 | 0.889 / 0.778 / 0.845 |
